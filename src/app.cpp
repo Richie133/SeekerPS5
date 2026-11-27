@@ -1,0 +1,49 @@
+/*
+ * SeekerPS5 - application entry point.
+ * Copyright (C) 2026 Richie133
+ * SPDX-License-Identifier: GPL-3.0-or-later
+ *
+ * Seeker is an unofficial, AI-assisted Soulseek client for PS5 homebrew.
+ * It connects to the real Soulseek network with your own account. Please
+ * support the Soulseek network and the client authors at slsknet.org.
+ */
+#include "platform.hpp"
+#include "slsk.hpp"
+#include "ui.hpp"
+
+namespace seeker
+{
+[[noreturn]] void run_app() noexcept
+{
+    if (!platform_init())
+    {
+        for (;;)
+            sleep_ms(1000);
+    }
+    notify("Seeker - Soulseek for PS5 (beta). Support the network at slsknet.org.");
+
+    static SlskClient client;
+    static Ui ui(client);
+
+    PadState pad;
+    std::uint64_t frame_target = 1000 / 30; // ~30 fps cap
+    for (;;)
+    {
+        std::uint64_t start = now_ms();
+        pad_poll(pad);
+        client.poll();
+        ui.frame(pad);
+        platform_present();
+
+        std::uint64_t elapsed = now_ms() - start;
+        if (elapsed < frame_target)
+            sleep_ms(static_cast<std::uint32_t>(frame_target - elapsed));
+    }
+}
+} // namespace seeker
+
+int main()
+{
+    seeker::run_app();
+    return 0;
+}
