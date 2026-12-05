@@ -9,8 +9,14 @@
  */
 #include "platform.hpp"
 
+#include <cstdarg>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
+
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 extern "C"
 {
@@ -105,6 +111,7 @@ void flush_range(void *address, std::size_t length) noexcept
 
 bool platform_init() noexcept
 {
+    log_line("Seeker starting (data folder %s)", data_dir());
     SceUserServiceInitializeParams params{};
     params.priority = 700;
     sceUserServiceInitialize(&params);
@@ -115,25 +122,37 @@ bool platform_init() noexcept
 
     scePadInit();
     g_pad = scePadOpen(user_id, 0, 0, nullptr);
+    log_line("user %d, pad handle %d", user_id, g_pad);
 
     sceSystemServiceHideSplashScreen();
     g_video = sceVideoOutOpen(0xff, 0, 0, nullptr);
+    log_line("sceVideoOutOpen: %d", g_video);
     if (g_video < 0)
         return false;
 
     const std::size_t pool = sceKernelGetDirectMemorySize();
     if (pool < kMemoryBytes)
+    {
+        log_line("direct memory too small: %zu", pool);
         return false;
+    }
 
     std::int64_t physical = 0;
-    if (sceKernelAllocateDirectMemory(0, static_cast<std::int64_t>(pool), kMemoryBytes,
-                                      kMemoryAlign, kMemoryTypeWcGarlic, &physical) < 0)
+    int rc = sceKernelAllocateDirectMemory(0, static_cast<std::int64_t>(pool), kMemoryBytes, kMemoryAlign,
+                                           kMemoryTypeWcGarlic, &physical);
+    if (rc < 0)
+    {
+        log_line("sceKernelAllocateDirectMemory: 0x%08x", static_cast<unsigned>(rc));
         return false;
+    }
 
     void *mapped = nullptr;
-    if (sceKernelMapDirectMemory(&mapped, kMemoryBytes, kMapProtection, 0, physical, kMemoryAlign) <
-        0)
+    rc = sceKernelMapDirectMemory(&mapped, kMemoryBytes, kMapProtection, 0, physical, kMemoryAlign);
+    if (rc < 0)
+    {
+        log_line("sceKernelMapDirectMemory: 0x%08x", static_cast<unsigned>(rc));
         return false;
+    }
 
     g_tiled[0] = static_cast<std::uint8_t *>(mapped);
     g_tiled[1] = g_tiled[0] + kFrameBytes;
@@ -150,9 +169,9 @@ bool platform_init() noexcept
     std::uint8_t attribute[80] = {};
     sceVideoOutSetFlipRate(g_video, 0);
     sceVideoOutSetBufferAttribute2(attribute, kPixelFormatRgba8Srgb, 0, kScreenW, kScreenH, 0, 0, 0);
-    if (sceVideoOutRegisterBuffers2(g_video, 0, 0, buffers, 2, attribute, 0, nullptr) < 0)
-        return false;
-    return true;
+    rc = sceVideoOutRegisterBuffers2(g_video, 0, 0, buffers, 2, attribute, 0, nullptr);
+    log_line("sceVideoOutRegisterBuffers2: 0x%08x", static_cast<unsigned>(rc));
+    return rc >= 0;
 }
 
 std::uint32_t *back_buffer() noexcept
@@ -225,6 +244,71 @@ void notify(std::string_view message) noexcept
     std::size_t n = message.size() < cap ? message.size() : cap;
     std::memcpy(g_notification + 45, message.data(), n);
     sceKernelSendNotificationRequest(0, g_notification, sizeof(g_notification), 0);
+}
+
+namespace
+{
+char g_data_dir[64] = {};
+char g_download_dir[96] = {};
+} // namespace
+
+const char *data_dir() noexcept
+{
+    if (!g_data_dir[0])
+    {
+        // /data is the homebrew-writable area; /download0 only exists when the
+        // loader mounts a download-data folder for the title.
+        const char *candidates[] = {"/data/Seeker", "/download0/Seeker"};
+        for (const char *c : candidates)
+        {
+            mkdir(c, 0777);
+            struct stat st;
+            if (stat(c, &st) == 0)
+            {
+                std::snprintf(g_data_dir, sizeof(g_data_dir), "%s", c);
+                break;
+            }
+        }
+        if (!g_data_dir[0])
+            std::snprintf(g_data_dir, sizeof(g_data_dir), "/data/Seeker");
+    }
+    return g_data_dir;
+}
+
+const char *download_dir() noexcept
+{
+    if (!g_download_dir[0])
+    {
+        std::snprintf(g_download_dir, sizeof(g_download_dir), "%s/Downloads", data_dir());
+        mkdir(g_download_dir, 0777);
+    }
+    return g_download_dir;
+}
+
+void log_line(const char *fmt, ...) noexcept
+{
+    static bool started = false; // trivial static: no guard needed
+    char path[96];
+    std::snprintf(path, sizeof(path), "%s/log.txt", data_dir());
+    // Each launch starts a fresh log.
+    int fd = open(path, O_WRONLY | O_CREAT | (started ? O_APPEND : O_TRUNC), 0666);
+    started = true;
+    if (fd < 0)
+        return;
+    char line[512];
+    int n = std::snprintf(line, sizeof(line), "[%7llu] ", static_cast<unsigned long long>(now_ms()));
+    va_list ap;
+    va_start(ap, fmt);
+    int m = std::vsnprintf(line + n, sizeof(line) - static_cast<std::size_t>(n) - 2, fmt, ap);
+    va_end(ap);
+    if (m < 0)
+        m = 0;
+    n += m;
+    if (n > static_cast<int>(sizeof(line)) - 2)
+        n = sizeof(line) - 2;
+    line[n++] = '\n';
+    write(fd, line, static_cast<std::size_t>(n));
+    close(fd);
 }
 
 } // namespace seeker

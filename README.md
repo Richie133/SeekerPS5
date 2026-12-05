@@ -71,6 +71,27 @@ share any files from your console; it connects as a download‑only client.
 
 If login fails with a DNS error, set a server **IP** directly in **Options**.
 
+Downloads are saved to **`/data/Seeker/Downloads`**. If Seeker ever fails to
+start, it writes what happened to **`/data/Seeker/log.txt`** — attach that file
+when you report the problem.
+
+## What's new in 01.001.000
+
+- **Launch fixes:** "Can't start the game or app" is fixed. The eboot is now laid
+  out the way the console loader expects (16 KiB-aligned read-only segment,
+  flexible libc heap). No C++ runtime calls go to system modules any more.
+- The build now **checks every import** against the modules a native title may
+  load, so an eboot the console would refuse can no longer be published.
+- Start-up steps are logged to `/data/Seeker/log.txt`, and a notification points
+  there if the display can't open.
+- Downloads go to `/data/Seeker/Downloads` (`/download0` is not mounted for
+  every loader).
+- Sockets fall back to `SO_NBIO` where `fcntl` is refused.
+- **Soulseek fixes:** search results and shared-file lists are now
+  decompressed (zlib), so searches actually show results. Stalled peers time
+  out. Firewall-pierced connections are matched to their request. The client
+  tells the server it has no distributed parent.
+
 ## Build from source
 
 Linux or WSL with Clang/LLD 18:
@@ -110,6 +131,7 @@ src/core.hpp       containers + byte buffer   src/md5.hpp  login checksum
   only connects as a client.
 - Protocol reference: the community **Nicotine+** Soulseek protocol
   documentation.
+- zlib decompression: **tinf** by Jørgen Ibsen (zlib licence).
 - Built on **ps5‑payload‑dev/sdk** and the **ps5‑native‑app‑boilerplate**
   (BlackBearReloaded, GPL‑3.0‑or‑later); runs under loaders like
   **ShadowMountPlus**.

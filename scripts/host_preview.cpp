@@ -38,6 +38,17 @@ void sleep_ms(std::uint32_t) noexcept
 void notify(std::string_view) noexcept
 {
 }
+const char *data_dir() noexcept
+{
+    return "/data/Seeker";
+}
+const char *download_dir() noexcept
+{
+    return "/data/Seeker/Downloads";
+}
+void log_line(const char *, ...) noexcept
+{
+}
 } // namespace seeker
 
 static void save_ppm(const char *name)

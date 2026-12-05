@@ -15,6 +15,11 @@
 #include "md5.hpp"
 #include "platform.hpp"
 
+extern "C"
+{
+#include "third_party/tinf.h"
+}
+
 namespace seeker
 {
 namespace
@@ -90,6 +95,37 @@ const char *basename_of(const char *path) noexcept
         if (*p == '\\' || *p == '/')
             base = p + 1;
     return base;
+}
+// Inflates a zlib-compressed peer message payload (FileSearchResponse and
+// SharedFileList are zlib-compressed on the wire).
+bool inflate_msg(ByteBuf &msg, ByteBuf &out) noexcept
+{
+    unsigned in_len = static_cast<unsigned>(msg.size());
+    if (in_len < 6)
+        return false;
+    unsigned cap = in_len * 8 + 4096;
+    for (int attempt = 0; attempt < 3; ++attempt)
+    {
+        out.clear();
+        out.ensure(cap);
+        unsigned out_len = cap;
+        int rc = tinf_zlib_uncompress(out.data(), &out_len, msg.data(), in_len);
+        if (rc == TINF_OK)
+        {
+            // ByteBuf has no resize: rebuild with the exact length.
+            ByteBuf tmp;
+            tmp.raw(out.data(), out_len);
+            out.clear();
+            out.raw(tmp.data(), tmp.size());
+            return true;
+        }
+        // tinf reports a too-small buffer as either BUF_ERROR or DATA_ERROR,
+        // so grow and retry a few times before treating it as corrupt.
+        if (cap > 16u * 1024 * 1024)
+            return false;
+        cap *= 4;
+    }
+    return false;
 }
 } // namespace
 
@@ -190,7 +226,7 @@ void peer_frame(ByteBuf &out, std::uint32_t code, ByteBuf &payload) noexcept
 SlskClient::SlskClient() noexcept
 {
     peers_ = new Peer[kMaxPeers];
-    copy_str(status_, sizeof(status_), "Not connected.");
+    copy_str(status_, sizeof(status_), "Not signed in to Soulseek.");
 }
 
 SlskClient::~SlskClient()
@@ -400,6 +436,9 @@ void SlskClient::handle_server(std::uint32_t code, ByteBuf &msg) noexcept
             sh.u32(0);
             sh.u32(0);
             send_server(SV_SHAREDFOLDERSFILES, sh);
+            ByteBuf np;
+            np.u8(1);
+            send_server(71, np); // HaveNoParent
             request_room_list();
         }
         else
@@ -461,6 +500,18 @@ void SlskClient::handle_server(std::uint32_t code, ByteBuf &msg) noexcept
         char room[32];
         msg.rstr(room, sizeof(room));
         copy_str(active_room_, sizeof(active_room_), room);
+        room_users_.clear();
+        std::uint32_t nu = msg.ru32();
+        for (std::uint32_t i = 0; i < nu && msg.remaining(); ++i)
+        {
+            char u[48];
+            msg.rstr(u, sizeof(u));
+            if (room_users_.size() < 2000)
+            {
+                RoomUser &ru = room_users_.push_blank();
+                copy_str(ru.name, sizeof(ru.name), u);
+            }
+        }
         char line[64];
         std::snprintf(line, sizeof(line), "Joined %s", room);
         chat_push("*", line);
@@ -476,6 +527,11 @@ void SlskClient::handle_server(std::uint32_t code, ByteBuf &msg) noexcept
             char line[96];
             std::snprintf(line, sizeof(line), "%s joined the room", user);
             chat_push("*", line);
+            if (room_users_.size() < 2000)
+            {
+                RoomUser &ru = room_users_.push_blank();
+                copy_str(ru.name, sizeof(ru.name), user);
+            }
         }
         break;
     }
@@ -489,6 +545,12 @@ void SlskClient::handle_server(std::uint32_t code, ByteBuf &msg) noexcept
             char line[96];
             std::snprintf(line, sizeof(line), "%s left the room", user);
             chat_push("*", line);
+            for (std::size_t i = 0; i < room_users_.size(); ++i)
+                if (std::strcmp(room_users_[i].name, user) == 0)
+                {
+                    room_users_.remove_at(i);
+                    break;
+                }
         }
         break;
     }
@@ -677,8 +739,10 @@ void SlskClient::pump_peer(Peer &p) noexcept
         return;
     }
 
-    if (t > p.deadline && p.st != P_F_DOWN && p.st != P_READY)
+    if (t > p.deadline)
     {
+        if (p.st == P_F_DOWN && p.xfer_index >= 0 && p.xfer_index < static_cast<int>(transfers_.size()))
+            transfers_[p.xfer_index].state = Xfer::Failed;
         p.reset();
         return;
     }
@@ -693,9 +757,17 @@ void SlskClient::pump_peer(Peer &p) noexcept
         if (n <= 0)
         {
             if (n == 0 || n == -2)
+            {
+                if (p.st == P_F_DOWN && p.xfer_index >= 0 &&
+                    p.xfer_index < static_cast<int>(transfers_.size()) &&
+                    transfers_[p.xfer_index].state != Xfer::Finished)
+                    transfers_[p.xfer_index].state =
+                        (p.expected && p.received >= p.expected) ? Xfer::Finished : Xfer::Failed;
                 p.reset();
+            }
             return;
         }
+        p.deadline = t + 60000; // idle timeout
         if (p.st == P_F_DOWN)
         {
             // Raw file bytes.
@@ -750,13 +822,29 @@ void SlskClient::pump_peer(Peer &p) noexcept
                 body.rstr(type, sizeof(type));
                 copy_str(p.user, sizeof(p.user), user);
                 p.type = type[0] ? type[0] : 'P';
-                p.st = (p.type == 'F') ? P_F_WAITTOK : P_READY;
+                p.rx.consume_front(total);
+                if (p.type == 'F')
+                    p.st = P_F_WAITTOK;
+                else
+                    peer_ready(p);
+                continue;
             }
-            else // PierceFirewall or unknown -> treat as P
-            {
-                p.st = P_READY;
-            }
+            // PierceFirewall: the token tells us which request it answers.
+            std::uint32_t tok = body.ru32();
             p.rx.consume_front(total);
+            bool matched = false;
+            for (std::size_t i = 0; i < g_intents.size(); ++i)
+                if (g_intents[i].token == tok)
+                {
+                    copy_str(p.user, sizeof(p.user), g_intents[i].user);
+                    matched = true;
+                    break;
+                }
+            p.type = 'P';
+            if (matched)
+                peer_ready(p);
+            else
+                p.st = P_READY;
             continue;
         }
         if (p.st == P_F_WAITTOK)
@@ -779,12 +867,14 @@ void SlskClient::pump_peer(Peer &p) noexcept
                     break;
                 }
             // Open output file and send FileOffset = 0.
-            mkdir("/download0/Seeker", 0777);
+            const char *dir = download_dir();
             const char *name = (p.xfer_index >= 0)
                                    ? basename_of(transfers_[p.xfer_index].path)
                                    : "download.bin";
             char outpath[600];
-            std::snprintf(outpath, sizeof(outpath), "/download0/Seeker/%s", name);
+            std::snprintf(outpath, sizeof(outpath), "%s/%s", dir, name);
+            if (p.xfer_index >= 0)
+                copy_str(transfers_[p.xfer_index].local, sizeof(transfers_[p.xfer_index].local), outpath);
             p.file_fd = open(outpath, O_WRONLY | O_CREAT | O_TRUNC, 0666);
             ByteBuf off;
             off.u64(0);
@@ -818,8 +908,14 @@ void SlskClient::pump_peer(Peer &p) noexcept
     }
 }
 
-void SlskClient::handle_peer_message(Peer &p, std::uint32_t code, ByteBuf &msg) noexcept
+void SlskClient::handle_peer_message(Peer &p, std::uint32_t code, ByteBuf &raw) noexcept
 {
+    ByteBuf inflated;
+    bool compressed = (code == PM_FILESEARCHRESPONSE || code == PM_SHAREFILELIST);
+    if (compressed && !inflate_msg(raw, inflated))
+        return;
+    ByteBuf &msg = compressed ? inflated : raw;
+    msg.rewind();
     switch (code)
     {
     case PM_FILESEARCHRESPONSE:
@@ -967,6 +1063,7 @@ void SlskClient::join_room(const char *name) noexcept
     copy_str(active_room_, sizeof(active_room_), name);
     chat_head_ = 0;
     chat_count_ = 0;
+    room_users_.clear();
     if (state_ != Server::Online)
         return;
     ByteBuf p;
@@ -1022,6 +1119,7 @@ void SlskClient::browse(const char *user) noexcept
     send_server(SV_GETPEERADDR, a);
     ByteBuf c;
     std::uint32_t tok = ++token_counter_;
+    it.token = tok;
     c.u32(tok);
     c.str(user);
     c.str("P");
@@ -1048,6 +1146,11 @@ void SlskClient::debug_add_result(const char *user, const char *path, std::uint6
     r.queue = queue;
     r.slot_free = slot_free ? 1 : 0;
     r.token = token;
+}
+void SlskClient::debug_add_room_user(const char *name) noexcept
+{
+    RoomUser &ru = room_users_.push_blank();
+    copy_str(ru.name, sizeof(ru.name), name);
 }
 void SlskClient::debug_add_room(const char *name, std::uint32_t users) noexcept
 {
@@ -1105,6 +1208,7 @@ void SlskClient::download(const SearchResult &r) noexcept
     send_server(SV_GETPEERADDR, a);
     ByteBuf c;
     std::uint32_t tok = ++token_counter_;
+    it.token = tok;
     c.u32(tok);
     c.str(r.user);
     c.str("P");

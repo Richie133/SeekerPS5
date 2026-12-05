@@ -196,10 +196,20 @@ done
 if (( ${#pacbrew_libs[@]} > 0 )); then
     link_inputs+=(--start-group "${pacbrew_libs[@]}" --end-group)
 fi
+# Every system-module stub except the ones a native title can't load: a symbol
+# only they define is then a link error instead of a crash at launch (fceuxs5).
+app_stubs=()
+for stub in "$sdk_root"/target/lib/*.so; do
+    case ${stub##*/} in
+        libkernel_sys.so|libkernel_web.so|libScePosixForWebKit.so|libSceGLSlimVSH.so) ;;
+        *) app_stubs+=("$stub") ;;
+    esac
+done
 "$sdk_root/bin/prospero-lld" -T "$native/ps5-pie.ld" --eh-frame-hdr \
     --version-script "$native/app-symbols.map" \
     -e _start -o "$build/llvm-pie.elf" "${link_inputs[@]}" \
-    --as-needed "$sdk_root"/target/lib/*.so
+    --as-needed "${app_stubs[@]}"
+python3 "$root/tools/check_imports.py" "$build/llvm-pie.elf" "$sdk_root/target/lib"
 "$tool" link --in "$build/llvm-pie.elf" --out "$build/eboot.elf" \
     --stub-dir "$sdk_root/target/lib" --module-sdk "$module_sdk" \
     --companion-sdk "$companion_sdk" --file-name eboot.elf

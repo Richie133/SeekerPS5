@@ -60,4 +60,11 @@ std::uint64_t now_ms() noexcept;
 void sleep_ms(std::uint32_t ms) noexcept;
 void notify(std::string_view message) noexcept;
 
+// App data folder (/data/Seeker, falling back to /download0/Seeker) and its
+// Downloads subfolder; both are created on first use.
+const char *data_dir() noexcept;
+const char *download_dir() noexcept;
+// Appends a line to <data dir>/log.txt (start-up steps and failures).
+void log_line(const char *fmt, ...) noexcept __attribute__((format(printf, 1, 2)));
+
 } // namespace seeker

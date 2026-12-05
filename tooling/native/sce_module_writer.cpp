@@ -1,6 +1,8 @@
 /*
  * ps5-native-app-boilerplate - Native PS5 dynamic-module writer.
  * Copyright (C) 2026 BlackBearReloaded
+ * Process parameters (flexible libc heap) and RELRO mapping as in the hardware-
+ * tested copy in Richie133/fceuxs5 (ps5/proto/native).
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Converts an ordinary PIE produced by LLVM lld into the loader-visible PS5
@@ -305,12 +307,18 @@ struct ParameterBlocks
     std::array<std::size_t, 6> offsets{};
     std::size_t heap_size{};
     std::size_t heap_extended{};
+    std::size_t flexible_size{};
+    std::size_t internal_memory_size{};
+    std::size_t max_system_size{};
 };
 
 ParameterBlocks build_parameter_blocks()
 {
     constexpr std::array<std::size_t, 6> sizes = {0xa8, 0x38, 0x10, 0x78, 0xc0, 0x38};
-    constexpr std::array<std::uint64_t, 6> counts = {0x000000010000000e, 0, 0, 2, 3, 1};
+    // counts[0]: entry_count=0x0e (14), SceLibcInternalHeap=0 (use flexible heap, not the
+    // small kernel internal-memory pool). Matches real game proc params (e.g. Clair Obscur)
+    // which leave libc_param unset entirely; the default heap is the large flexible one.
+    constexpr std::array<std::uint64_t, 6> counts = {0x000000000000000e, 0, 0, 2, 3, 1};
     ParameterBlocks result;
     std::size_t cursor = 0;
     for (std::size_t i = 0; i < sizes.size(); ++i)
@@ -320,7 +328,10 @@ ParameterBlocks build_parameter_blocks()
     }
     result.heap_size = cursor;
     result.heap_extended = cursor + 8;
-    result.data.resize(cursor + 16);
+    result.flexible_size = cursor + 16;
+    result.internal_memory_size = cursor + 24;
+    result.max_system_size = cursor + 32;
+    result.data.resize(cursor + 40);
     for (std::size_t i = 0; i < sizes.size(); ++i)
     {
         write_u64(result.data, result.offsets[i], sizes[i]);
@@ -329,6 +340,12 @@ ParameterBlocks build_parameter_blocks()
     }
     write_u64(result.data, result.heap_size, std::numeric_limits<std::uint64_t>::max());
     write_u32(result.data, result.heap_extended, 1);
+    // sceKernelFlexibleMemorySize: total flexible = value + 64MB base. Ask for 4GB.
+    write_u64(result.data, result.flexible_size, 0x100000000ULL - 0x4000000ULL);
+    // sceKernelInternalMemorySize: kernel internal memory available to the app.
+    write_u64(result.data, result.internal_memory_size, 0x100000000ULL);
+    // sceLibcMaxSystemSize: max memory areas for mspace.
+    write_u64(result.data, result.max_system_size, 0x100000000ULL);
     return result;
 }
 
@@ -768,7 +785,7 @@ Bytes write_executable(const Image &image, std::span<const Stub> stubs, const Op
         else
             symbolic.push_back(relocation);
     }
-    const std::array<std::pair<std::uint64_t, std::uint64_t>, 8> parameter_pointers = {{
+    const std::array<std::pair<std::uint64_t, std::uint64_t>, 11> parameter_pointers = {{
         {process_address + 0x38, blocks_address + blocks.offsets[0]},
         {process_address + 0x40, blocks_address + blocks.offsets[1]},
         {process_address + 0x48, blocks_address + blocks.offsets[2]},
@@ -777,6 +794,9 @@ Bytes write_executable(const Image &image, std::span<const Stub> stubs, const Op
         {blocks_address + 0x60, blocks_address + blocks.offsets[5]},
         {blocks_address + 0x10, blocks_address + blocks.heap_size},
         {blocks_address + 0x20, blocks_address + blocks.heap_extended},
+        {blocks_address + 0x58, blocks_address + blocks.internal_memory_size},
+        {blocks_address + 0x68, blocks_address + blocks.max_system_size},
+        {blocks_address + blocks.offsets[1] + 0x10, blocks_address + blocks.flexible_size},
     }};
     std::vector<DynamicRelocation> relocations;
     for (const auto &[offset, addend] : parameter_pointers)
@@ -838,7 +858,20 @@ Bytes write_executable(const Image &image, std::span<const Stub> stubs, const Op
             continue;
         copy_bytes(output, input.file_offset, input.data);
     }
-    const std::uint64_t relro_file = got.file_offset;
+    // The GOT can follow .data.rel.ro. Its file offset is not necessarily the
+    // beginning of the RELRO mapping. Preserve the input VA-to-file mapping;
+    // otherwise the emitted PT_LOAD is misaligned and maps the wrong bytes.
+    require(got.address >= relro_start && got.file_offset >= got.address - relro_start,
+            "LLVM GOT layout cannot describe the RELRO file mapping");
+    const std::uint64_t relro_file = got.file_offset - (got.address - relro_start);
+    require(relro_file % kPage == relro_start % kPage,
+            "LLVM RELRO file offset and address are not page-congruent");
+    for (const Section &input : image.sections)
+    {
+        if (input.allocated() && !input.no_bits() && input.size != 0 && relro_section(input.name))
+            require(input.file_offset == relro_file + input.address - relro_start,
+                    "LLVM RELRO sections have inconsistent VA-to-file mappings");
+    }
     copy_bytes(output, relro_file + process_address - relro_start, process_parameters);
     copy_bytes(output, relro_file + blocks_address - relro_start, blocks.data);
     copy_bytes(output, dynamic_file_at(string_address), dynamic_strings);
@@ -887,7 +920,13 @@ Bytes write_executable(const Image &image, std::span<const Stub> stubs, const Op
         {kProgramNote, 0, tail_file, 0, tail_note.size(), 0, 4},
     }};
     for (std::size_t i = 0; i < headers.size(); ++i)
+    {
+        const ProgramHeader &header = headers[i];
+        if (header.type == kProgramLoad)
+            require(header.offset % kPage == header.address % kPage,
+                    "generated PT_LOAD has a non-page-congruent file mapping");
         write_program_header(output, i, headers[i]);
+    }
 
     const auto build_id = crypto::sha1(output);
     std::copy(build_id.begin(), build_id.begin() + 16,

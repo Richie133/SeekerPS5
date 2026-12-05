@@ -90,3 +90,6 @@ protocol client) is Copyright (C) 2026 Richie133, licensed GPL-3.0-or-later.
 - The native-app build system, runtime shim and tooling under `tooling/`,
   `tools/`, `runtime/` and `Makefile` are from ps5-native-app-boilerplate
   (BlackBearReloaded), GPL-3.0-or-later.
+- `src/third_party/tinf.h`, `tinflate.c`, `tinfzlib.c`, `adler32.c`: tinf (tiny
+  inflate) by Joergen Ibsen, zlib licence, unmodified apart from build defines.
+- `tools/check_imports.py` is adapted from Richie133/fceuxs5 (GPL-3.0-or-later).

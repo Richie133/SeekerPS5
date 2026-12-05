@@ -5,9 +5,9 @@
   "description": "Native Soulseek client for PS5. Log in with your Soulseek account, a 1:1 SoulseekQt interface, search, chat rooms, browse and downloads, with a built-in on-screen keyboard.",
   "license": "GPL-3.0",
   "author": "Richie133",
-  "version": "01.000.000",
+  "version": "01.001.000",
   "source_repo": "https://github.com/Richie133/SeekerPS5",
-  "artifact_url": "https://github.com/Richie133/SeekerPS5/releases/download/01.000.000/PPSA99477.zip",
-  "sha256": "7cfe510f95200e85030b249f29fcd4629ae5365e8a0ba85602c95e87a2d0b4b0",
-  "icon_url": "https://raw.githubusercontent.com/Richie133/SeekerPS5/01.000.000/sce_sys/icon0.png"
+  "artifact_url": "https://github.com/Richie133/SeekerPS5/releases/download/01.001.000/PPSA99477.zip",
+  "sha256": "102da12db4b71faf4e3866edf3548c688a3906d320a70dd8c113bb1cdb0663c8",
+  "icon_url": "https://raw.githubusercontent.com/Richie133/SeekerPS5/01.001.000/sce_sys/icon0.png"
 }

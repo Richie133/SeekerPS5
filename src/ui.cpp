@@ -942,9 +942,9 @@ void Ui::draw_options(Draw &d, const Rect &area) noexcept
     char line[200];
     std::snprintf(line, sizeof(line), "Status: %s", client_.status());
     d.text(cx, y, line, col::text_dim, 1);
-    char pl[120];
-    std::snprintf(pl, sizeof(pl), "Listening port: %u    Downloads save to /download0/Seeker",
-                  client_.wait_port());
+    char pl[200];
+    std::snprintf(pl, sizeof(pl), "Listening port: %u    Downloads save to %s",
+                  client_.wait_port(), download_dir());
     d.text(cx, y + 24, pl, col::text_dim, 1);
 }
 

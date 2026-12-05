@@ -66,6 +66,12 @@ struct Transfer
     std::uint32_t speed_bps; // instantaneous
     Xfer state;
     std::uint8_t is_upload;
+    char local[600]; // local file path once the download starts
+};
+
+struct RoomUser
+{
+    char name[48];
 };
 
 struct RoomInfo
@@ -153,6 +159,10 @@ class SlskClient
     {
         return search_tabs_;
     }
+    Vec<RoomUser> &room_users() noexcept
+    {
+        return room_users_;
+    }
 
     // Active room chat (single focused room in this beta).
     const char *active_room() const noexcept
@@ -179,6 +189,7 @@ class SlskClient
                           std::uint32_t bitrate, std::uint32_t speed, std::uint32_t queue,
                           bool slot_free, std::uint32_t token) noexcept;
     void debug_add_room(const char *name, std::uint32_t users) noexcept;
+    void debug_add_room_user(const char *name) noexcept;
     void debug_add_search_tab(const char *query, std::uint32_t token) noexcept;
     void debug_add_transfer(const char *user, const char *path, std::uint64_t size,
                             std::uint64_t done, Xfer st) noexcept;
@@ -227,6 +238,7 @@ class SlskClient
     Vec<SearchTab> search_tabs_;
     Vec<Transfer> transfers_;
     Vec<RoomInfo> room_list_;
+    Vec<RoomUser> room_users_;
 
     char active_room_[32] = {};
     ChatLine chat_[kChatLines];

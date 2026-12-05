@@ -17,13 +17,19 @@ namespace seeker
 {
     if (!platform_init())
     {
+        log_line("platform_init failed - stopping");
+        notify("Seeker couldn't start its display. Details: /data/Seeker/log.txt");
         for (;;)
             sleep_ms(1000);
     }
+    log_line("display ready");
     notify("Seeker - Soulseek for PS5 (beta). Support the network at slsknet.org.");
 
-    static SlskClient client;
-    static Ui ui(client);
+    // Heap objects, not function-local statics: those would import the
+    // system's __cxa_guard_* (tools/check_imports.py refuses that mix).
+    SlskClient &client = *new SlskClient();
+    Ui &ui = *new Ui(client);
+    log_line("first frame");
 
     PadState pad;
     std::uint64_t frame_target = 1000 / 30; // ~30 fps cap
