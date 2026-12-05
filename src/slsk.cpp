@@ -15,6 +15,8 @@
 #include "md5.hpp"
 #include "platform.hpp"
 
+#include <errno.h>
+
 extern "C"
 {
 #include "third_party/tinf.h"
@@ -271,13 +273,18 @@ void SlskClient::login(const char *user, const char *pass, const char *host,
 
     if (!net_resolve(server_host_, server_ip_))
     {
+        log_line("slsk: DNS lookup for %s failed", server_host_);
         state_ = Server::Failed;
         set_status("DNS failed - set a server IP in Options.");
         return;
     }
+    log_line("slsk: %s -> %u.%u.%u.%u:%u", server_host_, server_ip_.b[0], server_ip_.b[1], server_ip_.b[2],
+             server_ip_.b[3], server_port_);
     server_fd_ = net_connect(server_ip_, server_port_);
+    connect_started_ = now_ms();
     if (server_fd_ < 0)
     {
+        log_line("slsk: connect() failed, errno %d", errno);
         state_ = Server::Failed;
         set_status("Connection failed.");
         return;
@@ -339,12 +346,18 @@ void SlskClient::poll() noexcept
     if (state_ == Server::Connecting)
     {
         int ready = net_connect_ready(server_fd_);
+        if (ready == 0 && now_ms() - connect_started_ > 15000)
+            ready = -2;
         if (ready == 1)
+        {
+            log_line("slsk: connected, logging in");
             do_login_message();
+        }
         else if (ready < 0)
         {
+            log_line("slsk: connect %s (errno %d)", ready == -2 ? "timed out" : "refused", errno);
             state_ = Server::Failed;
-            set_status("Connection refused.");
+            set_status(ready == -2 ? "Connection timed out." : "Connection refused.");
             net_close(server_fd_);
             server_fd_ = -1;
             return;

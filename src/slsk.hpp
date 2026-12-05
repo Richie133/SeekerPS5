@@ -219,6 +219,7 @@ class SlskClient
 
     Server state_ = Server::Offline;
     int server_fd_ = -1;
+    std::uint64_t connect_started_ = 0;
     int listen_fd_ = -1;
     ByteBuf server_rx_;
     char username_[64] = {};

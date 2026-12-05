@@ -75,6 +75,14 @@ Downloads are saved to **`/data/Seeker/Downloads`**. If Seeker ever fails to
 start, it writes what happened to **`/data/Seeker/log.txt`** — attach that file
 when you report the problem.
 
+## What's new in 01.002.000
+
+- **Login and search now work on a PS5.** Connections were treated as open
+  before the network handshake had finished, so the login was sent too early
+  and dropped. Seeker now waits until the connection is really open.
+- Connection failures are written to `/data/Seeker/log.txt` with the system
+  error code, and the server connection times out after 15 s.
+
 ## What's new in 01.001.000
 
 - **Launch fixes:** "Can't start the game or app" is fixed. The eboot is now laid

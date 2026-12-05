@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <unistd.h>
@@ -264,8 +265,8 @@ int net_send(int fd, const void *data, int len) noexcept
     long n = send(fd, data, static_cast<std::size_t>(len), 0);
     if (n >= 0)
         return static_cast<int>(n);
-    if (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR)
-        return 0;
+    if (errno == EWOULDBLOCK || errno == EAGAIN || errno == EINTR || errno == ENOTCONN)
+        return 0; // ENOTCONN: handshake still finishing; the caller's deadline applies
     return -1;
 }
 
@@ -283,15 +284,30 @@ int net_recv(int fd, void *data, int len) noexcept
 
 int net_connect_ready(int fd) noexcept
 {
+    // A non-blocking connect is finished when the socket turns writable.
+    // SO_ERROR alone is not enough: on the PS5 (FreeBSD) kernel it reads 0
+    // while the handshake is still in flight, and sending then fails with
+    // ENOTCONN ("Send failed").
+    pollfd p{};
+    p.fd = fd;
+    p.events = POLLOUT;
+    int pr = poll(&p, 1, 0);
+    if (pr == 0)
+        return 0;
     int err = 0;
     socklen_t len = sizeof(err);
-    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) < 0)
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &len) == 0 && err != 0 && err != EINPROGRESS &&
+        err != EALREADY)
         return -1;
-    if (err == 0)
+    sockaddr_in peer{};
+    socklen_t plen = sizeof(peer);
+    if (getpeername(fd, reinterpret_cast<sockaddr *>(&peer), &plen) == 0)
         return 1;
-    if (err == EINPROGRESS)
-        return 0;
-    return -1;
+    // Writable (or poll unavailable) but not connected: refused if poll said
+    // it was done, otherwise still pending.
+    if (pr > 0 && (p.revents & (POLLERR | POLLHUP | POLLOUT)))
+        return errno == ENOTCONN ? -1 : 0;
+    return 0;
 }
 
 void net_close(int fd) noexcept
